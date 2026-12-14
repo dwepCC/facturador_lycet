@@ -37,31 +37,7 @@ class FiscalWebhookService
             return;
         }
 
-        $payload = [
-            'tenant_id' => $doc->getTenantId(),
-            'tenant_slug' => $doc->getTenantSlug(),
-            'sale_id' => $doc->getSaleId(),
-            'document_uuid' => $doc->getDocumentUuid(),
-            'fiscal_fingerprint' => $doc->getFiscalFingerprint(),
-            'status' => $doc->getStatus(),
-            'provider' => $doc->getProvider(),
-            'send_mode' => $doc->getSendMode(),
-            'xml_url' => $doc->getXmlUrl(),
-            'xml_signed_url' => $doc->getXmlSignedUrl(),
-            'unsigned_xml_url' => $doc->getUnsignedXmlUrl(),
-            'cdr_url' => $doc->getCdrUrl(),
-            'pdf_url' => $doc->getPdfUrl(),
-            'hash' => $doc->getHash(),
-            'ticket' => $doc->getTicket(),
-            'sunat_code' => $doc->getSunatCode(),
-            'sunat_message' => $doc->getSunatMessage(),
-            'sunat_cdr_notes' => $this->extractCdrNotes($doc),
-            'retry_count' => $doc->getRetryCount(),
-            'error_type' => $doc->getErrorType(),
-            'retryable' => $doc->isRetryable(),
-            'event_id' => $this->eventId($doc),
-            'timestamp' => time(),
-        ];
+        $payload = $this->buildPayload($doc);
 
         $body = json_encode($payload, JSON_UNESCAPED_UNICODE);
         if ($body === false) {
@@ -117,6 +93,48 @@ class FiscalWebhookService
             ]);
             throw new \RuntimeException('webhook HTTP ' . $code);
         }
+    }
+
+    /**
+     * Payload que se envía al ERP. Público para poder probarlo sin red.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildPayload(FiscalDocument $doc): array
+    {
+        $payload = [
+            'tenant_id' => $doc->getTenantId(),
+            'tenant_slug' => $doc->getTenantSlug(),
+            'sale_id' => $doc->getSaleId(),
+            'document_uuid' => $doc->getDocumentUuid(),
+            'fiscal_fingerprint' => $doc->getFiscalFingerprint(),
+            'status' => $doc->getStatus(),
+            'provider' => $doc->getProvider(),
+            'send_mode' => $doc->getSendMode(),
+            'xml_url' => $doc->getXmlUrl(),
+            'xml_signed_url' => $doc->getXmlSignedUrl(),
+            'unsigned_xml_url' => $doc->getUnsignedXmlUrl(),
+            'cdr_url' => $doc->getCdrUrl(),
+            'pdf_url' => $doc->getPdfUrl(),
+            'hash' => $doc->getHash(),
+            'ticket' => $doc->getTicket(),
+            'sunat_code' => $doc->getSunatCode(),
+            'sunat_message' => $doc->getSunatMessage(),
+            'sunat_cdr_notes' => $this->extractCdrNotes($doc),
+            'retry_count' => $doc->getRetryCount(),
+            'error_type' => $doc->getErrorType(),
+            'retryable' => $doc->isRetryable(),
+            'event_id' => $this->eventId($doc),
+            'timestamp' => time(),
+        ];
+        // Aceptación revocada a mano: el ERP debe bajar el estado aunque el comprobante figure aceptado (ver ApplyStatus).
+        $syncReason = (string) $doc->getTenantSyncReason();
+        if (str_starts_with($syncReason, FiscalCdrRecoveryService::REVOKED_MARK)) {
+            $payload['acceptance_revoked'] = true;
+            $payload['revoke_reason'] = substr($syncReason, strlen(FiscalCdrRecoveryService::REVOKED_MARK));
+        }
+
+        return $payload;
     }
 
     private function eventId(FiscalDocument $doc): string

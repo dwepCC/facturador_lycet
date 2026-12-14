@@ -447,6 +447,26 @@ class FiscalController extends AbstractController
     }
 
     /**
+     * REVOCA una aceptación que no es real (p. ej. un CDR de otro comprobante con el mismo número): el documento queda
+     * rechazado, sin CDR, y el ERP se actualiza por webhook con marca explícita. Razón obligatoria (queda registrada).
+     *
+     * @Route("/documents/{uuid}/revoke-acceptance", methods={"POST"})
+     */
+    public function revokeAcceptance(string $uuid, Request $request): JsonResponse
+    {
+        $doc = $this->repo->findOneBy(['documentUuid' => $uuid]);
+        if ($doc === null) {
+            return new JsonResponse(['error' => 'no encontrado'], Response::HTTP_NOT_FOUND);
+        }
+        $body = json_decode((string) $request->getContent(), true);
+        $reason = is_array($body) ? (string) ($body['reason'] ?? '') : '';
+        $by = is_array($body) ? trim((string) ($body['revoked_by'] ?? '')) : '';
+        $result = $this->cdrRecovery->revokeAcceptance($doc, $reason, $by);
+
+        return new JsonResponse($result, ($result['ok'] ?? false) ? Response::HTTP_OK : Response::HTTP_BAD_REQUEST);
+    }
+
+    /**
      * Decisión manual: SÍ actualizar el estado en la BD del tenant (dispara el webhook al ERP).
      *
      * @Route("/documents/{uuid}/sync-tenant", methods={"POST"})

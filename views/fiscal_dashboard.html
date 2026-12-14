@@ -113,6 +113,7 @@
           <button class="btn btn-sky" id="btnConsultCdr" type="button" title="Consulta si el comprobante ya fue aceptado y recupera el CDR">Consultar CDR</button>
           <button class="btn btn-indigo" id="btnConsultSunat" type="button" style="display:none" title="Consulta la validez directamente en SUNAT (útil si el PSE falla)">Validar con SUNAT</button>
           <button class="btn btn-amber" id="btnAcceptGuideManual" type="button" style="display:none" title="Decisión del usuario: la guía existe en SUNAT pero no se puede recuperar su CDR. La marca como aceptada (exige un motivo).">Marcar guía aceptada (decisión manual)</button>
+          <button class="btn btn-amber" id="btnRevokeAcceptance" type="button" style="display:none" title="Revoca una aceptación que no es real (p. ej. CDR de otro comprobante con el mismo número): lo deja RECHAZADO y actualiza el ERP del tenant. Exige una razón.">Revocar aceptación</button>
           <button class="btn btn-emerald" id="btnAcceptWithoutCdr" type="button" style="display:none" title="Decisión manual: marca el comprobante como aceptado sin un CDR real de SUNAT. Revise la respuesta cruda de la última consulta antes de usar este botón.">Marcar como aceptado sin CDR</button>
         </div>
         <p id="emitActionHint" class="hint-muted" style="display:none" aria-live="polite"></p>
@@ -147,6 +148,8 @@
     const pageState={offset:0,limit:25,total:0};
     let selectedUuid=null;
     let lastConsultDetail='';
+    let lastConsultMessage='';
+    let currentPse=null;
 
     const qs=id=>document.getElementById(id);
     const statusLabel={
@@ -499,11 +502,13 @@
         ${cdrBadge}
         ${pdfBadge}`;
 
+      currentPse=d.pse_response||null;
       renderSunatOutcome(doc);
       renderTenantSync(doc);
       renderConsultDetail();
       toggleConsultButtons(doc);
       toggleAcceptWithoutCdrButton(doc, d.pse_response);
+      toggleRevokeButton(doc);
       renderDocMeta(doc);
 
       qs('timeline').innerHTML=(d.timeline||[]).map(formatTimelineEvent).join('')||'<p class="hint-muted">Sin eventos.</p>';
@@ -684,13 +689,16 @@
         if(!r.ok) throw new Error(body.error||'Error al consultar el CDR');
         lastConsultDetail=body.provider_detail||'';
         const detailTxt=body.provider_detail?('\n\nRespuesta cruda del proveedor:\n'+body.provider_detail):'';
-        alert((body.message||(body.found?'Comprobante validado.':'Estado no resuelto por SUNAT/PSE.'))+detailTxt);
+        lastConsultMessage=body.message||'';
+        // Si la consulta dejó pendiente la actualización del tenant, la decisión Sí/No se toma UNA sola vez, en el recuadro
+        // del detalle (que muestra las fechas del CDR); no se abre además un aviso del navegador.
+        if(!body.tenant_sync_pending){
+          alert((body.message||(body.found?'Comprobante validado.':'Estado no resuelto por SUNAT/PSE.'))+detailTxt);
+        }
         await detail(selectedUuid);
         renderConsultDetail();
         await loadStats();
         await loadList();
-        // Si la consulta dejó pendiente la actualización del tenant, se pregunta Sí/No.
-        if(body.tenant_sync_pending){ await promptTenantSync(); }
       }catch(e){
         alert(e.message||'Error al consultar el CDR');
       }finally{
@@ -789,9 +797,17 @@
     function renderConsultDetail(){
       const box=qs('consultDetailBox');
       if(!box) return;
-      if(lastConsultDetail){
+      const lc=(currentPse||{}).last_consult||null;
+      const notes=[];
+      if(lc&&lc.cdr_check&&lc.cdr_check.result==='no_coincide'){
+        notes.push('⚠ CDR NO APLICADO: '+(lc.cdr_check.reason||'no corresponde a este comprobante'));
+      }
+      if(lc&&lc.verdict==='accepted'){
+        notes.push('⚠ SUNAT compara solo serie y número (no fecha ni monto): si la serie se usó antes en otro sistema, "existe" puede referirse a OTRO comprobante. Confirme en SUNAT con fecha y monto antes de marcarlo aceptado.');
+      }
+      if(lastConsultDetail||notes.length){
         box.style.display='block';
-        box.textContent='Última consulta → '+lastConsultDetail;
+        box.textContent=(lastConsultDetail?('Última consulta → '+lastConsultDetail):'')+(notes.length?((lastConsultDetail?'\n\n':'')+notes.join('\n')):'');
       } else {
         box.style.display='none';
         box.textContent='';
@@ -805,6 +821,8 @@
       box.style.display='block';
       if(st==='pending'){
         box.innerHTML=`<strong>Actualización del tenant pendiente.</strong> El estado se determinó por consulta.
+          ${lastConsultMessage?('<div style="margin-top:4px">'+escapeHtml(lastConsultMessage)+'</div>'):''}
+          ${cdrCheckHtml()}
           ¿Actualizar el estado en la base de datos del tenant?
           <div class="actions" style="margin-top:8px">
             <button class="btn btn-emerald" id="btnTenantYes" type="button">Sí, actualizar tenant</button>
@@ -822,9 +840,44 @@
       }
     }
 
-    async function promptTenantSync(){
-      const yes=confirm('El estado se determinó por consulta.\n\n¿Actualizar el estado en la base de datos del tenant?\n\nAceptar = Sí actualizar · Cancelar = No actualizar');
-      if(yes){ await syncTenant(); } else { await skipTenantSync(); }
+    // Fechas del CDR frente a la emisión y resultado de la validación (para decidir con datos, no a ciegas).
+    function cdrCheckHtml(){
+      const c=(currentPse||{}).cdr_check;
+      if(!c) return '';
+      const ref=c.reference?(' · Ref. '+escapeHtml(c.reference)):'';
+      const dates='CDR de SUNAT del <strong>'+escapeHtml(c.response_date||'—')+'</strong> · Emisión <strong>'+escapeHtml(c.issue_date||'—')+'</strong>'+ref;
+      if(c.result==='coincide') return '<div style="margin:6px 0;color:#047857">✔ '+dates+' → <strong>coincide con la emisión</strong></div>';
+      if(c.result==='no_coincide') return '<div style="margin:6px 0;color:#b91c1c">✖ '+dates+' → <strong>NO coincide</strong> '+escapeHtml(c.reason||'')+'</div>';
+      return '<div style="margin:6px 0;color:#b45309">⚠ '+dates+' → <strong>no se pudo validar</strong> (falta una fecha). Verifique en SUNAT.</div>';
+    }
+
+    function toggleRevokeButton(doc){
+      const b=qs('btnRevokeAcceptance');
+      if(!b) return;
+      const st=String(doc.status||'').toLowerCase();
+      b.style.display=(st==='accepted'||st==='observed')?'inline-flex':'none';
+    }
+
+    async function revokeAcceptance(){
+      if(!selectedUuid)return;
+      const reason=prompt('Va a REVOCAR la aceptación de este comprobante: quedará RECHAZADO y se actualizará el ERP del tenant.\n\n'
+        +'Indique la razón (mínimo 10 caracteres, queda registrada):','');
+      if(reason===null)return;
+      if(reason.trim().length<10){ alert('La razón debe tener al menos 10 caracteres.'); return; }
+      const btn=qs('btnRevokeAcceptance');
+      const prev=btn.textContent;
+      btn.disabled=true; btn.textContent='Revocando…';
+      try{
+        const r=await apiFetch(url('/documents/'+selectedUuid+'/revoke-acceptance'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason:reason.trim()})});
+        const body=await r.json();
+        if(!r.ok||!body.ok) throw new Error(body.message||body.error||'No se pudo revocar la aceptación');
+        alert(body.message||'Aceptación revocada.');
+        await detail(selectedUuid); await loadStats(); await loadList();
+      }catch(e){
+        alert(e.message||'Error al revocar la aceptación');
+      }finally{
+        btn.disabled=false; btn.textContent=prev;
+      }
     }
 
     async function syncTenant(){
@@ -878,6 +931,7 @@
     qs('btnConsultCdr').onclick=()=>consultCdr(qs('btnConsultCdr').dataset.via||undefined);
     qs('btnConsultSunat').onclick=()=>consultCdr('sunat');
     qs('btnAcceptWithoutCdr').onclick=()=>acceptWithoutCdr();
+    qs('btnRevokeAcceptance').onclick=()=>revokeAcceptance();
     qs('btnAcceptGuideManual').onclick=()=>acceptGuideManual();
 
     setDefaultDateRange();

@@ -28,34 +28,60 @@ final class CdrOwnership
      */
     public static function mismatch(FiscalDocument $doc, string $cdrZip): ?string
     {
+        $check = self::inspect($doc, $cdrZip);
+
+        return $check === null ? null : $check['reason'];
+    }
+
+    /**
+     * Datos del CDR para mostrarlos en pantalla junto con el resultado de la validación.
+     *
+     * @return array{reference: ?string, response_date: ?string, issue_date: ?string, result: string, reason: ?string}|null
+     *         result: 'coincide' (CDR coherente con el comprobante), 'no_coincide' (es de otro comprobante) o
+     *         'no_validable' (falta la fecha de emisión o la del CDR). null si el zip no se pudo leer.
+     */
+    public static function inspect(FiscalDocument $doc, string $cdrZip): ?array
+    {
         $xml = self::readXml($cdrZip);
         if ($xml === null) {
             return null; // no se puede leer: lo decide el clasificador de siempre
         }
 
         $reference = self::tag($xml, 'cbc:ReferenceID');
+        $responseDate = self::tag($xml, 'cbc:ResponseDate');
+        $issueDate = self::issueDate($doc);
+        $out = ['reference' => $reference, 'response_date' => $responseDate, 'issue_date' => $issueDate, 'result' => 'coincide', 'reason' => null];
+
         if ($reference !== null && !self::sameDocument($reference, $doc->getSeries(), $doc->getNumber())) {
-            return sprintf(
+            $out['result'] = 'no_coincide';
+            $out['reason'] = sprintf(
                 'El CDR es del comprobante %s, no de %s-%s.',
                 $reference,
                 strtoupper($doc->getSeries()),
                 $doc->getNumber()
             );
+
+            return $out;
         }
 
-        $responseDate = self::tag($xml, 'cbc:ResponseDate');
-        $issueDate = self::issueDate($doc);
-        if ($responseDate !== null && $issueDate !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $responseDate) === 1
-            && $responseDate < $issueDate) {
-            return sprintf(
+        $dateOk = $responseDate !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $responseDate) === 1;
+        if ($dateOk && $issueDate !== null && $responseDate < $issueDate) {
+            $out['result'] = 'no_coincide';
+            $out['reason'] = sprintf(
                 'El CDR tiene fecha de respuesta de SUNAT %s, anterior a la emisión del comprobante (%s): corresponde a OTRO '
                 . 'comprobante con el mismo número, emitido antes (por ejemplo desde otro sistema con la misma serie).',
                 $responseDate,
                 $issueDate
             );
+
+            return $out;
         }
 
-        return null;
+        if (!$dateOk || $issueDate === null) {
+            $out['result'] = 'no_validable';
+        }
+
+        return $out;
     }
 
     private static function sameDocument(string $reference, string $series, string $number): bool

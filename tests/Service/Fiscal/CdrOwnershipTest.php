@@ -76,4 +76,22 @@ class CdrOwnershipTest extends TestCase
     {
         $this->assertNull(CdrOwnership::mismatch($this->doc('B001', '5'), 'no es un zip'));
     }
+
+    public function testInspectDaLasFechasYElResultadoParaMostrarEnPantalla(): void
+    {
+        $ok = CdrOwnership::inspect($this->doc('B002', '1', '2026-12-14T12:00:00-05:00'), $this->cdrZip('B002-1', '2026-12-14'));
+        $this->assertSame('coincide', $ok['result']);
+        $this->assertSame('2026-12-14', $ok['response_date']);
+        $this->assertSame('2026-12-14', $ok['issue_date']);
+        $this->assertSame('B002-1', $ok['reference']);
+
+        $bad = CdrOwnership::inspect($this->doc('B001', '5'), $this->cdrZip('B001-00000005', '2024-11-14'));
+        $this->assertSame('no_coincide', $bad['result']);
+        $this->assertNotNull($bad['reason']);
+
+        $noDate = CdrOwnership::inspect($this->doc('B001', '5', null), $this->cdrZip('B001-00000005', '2024-11-14'));
+        $this->assertSame('no_validable', $noDate['result']);
+
+        $this->assertNull(CdrOwnership::inspect($this->doc('B001', '5'), 'no es un zip'));
+    }
 }

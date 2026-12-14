@@ -40,6 +40,9 @@ class FiscalCdrRecoveryService
     /** Veredicto interno: el CDR devuelto por SUNAT es de otro comprobante (mismo número, otra fecha). No habilita aceptar. */
     private const VERDICT_FOREIGN_CDR = 'cdr_de_otro_comprobante';
 
+    /** Marca en tenant_sync_reason de un documento cuya aceptación se revocó: el webhook la traduce a `acceptance_revoked`. */
+    public const REVOKED_MARK = 'ACEPTACION_REVOCADA: ';
+
     private PseAuthBuilder $pseAuthBuilder;
     private EntityManagerInterface $em;
     private LoggerInterface $logger;
@@ -144,6 +147,7 @@ class FiscalCdrRecoveryService
                     'series_number' => $doc->getSeries() . '-' . $doc->getNumber(),
                     'reason' => $foreign,
                 ]);
+                $consult['cdr_check'] = CdrOwnership::inspect($doc, $cdrZip);
                 $this->persistConsultDetail($doc, $mode, $consult, self::VERDICT_FOREIGN_CDR, null, $foreign);
                 $msg = $foreign . ' NO se aplicó: el comprobante no se marca como aceptado. Verifique en SUNAT (consulta de '
                     . 'validez con fecha y monto) y use otra serie o corrija el correlativo.';
@@ -201,6 +205,7 @@ class FiscalCdrRecoveryService
                 'status_message' => $statusMessage,
                 'provider_detail' => $consult['provider_detail'] ?? null,
                 'raw_response' => $consult['raw_response'] ?? null,
+                'cdr_check' => $consult['cdr_check'] ?? null,
                 'consulted_at' => (new \DateTimeImmutable())->format(DATE_ATOM),
             ],
         ], JSON_UNESCAPED_UNICODE) ?: null);
@@ -767,8 +772,17 @@ class FiscalCdrRecoveryService
         $doc->setCdrUrl($cdrUrl);
         $doc->setSunatCode($classified['code']);
         $doc->setSunatMessage($classified['message']);
+        $pseExtra = [];
         if (!empty($classified['notes'])) {
-            $doc->setPseResponseJson(json_encode(['cdr_notes' => $classified['notes']], JSON_UNESCAPED_UNICODE) ?: null);
+            $pseExtra['cdr_notes'] = $classified['notes'];
+        }
+        // Fechas y resultado de la validación del CDR, para mostrarlas al confirmar (no aplica a guías).
+        $cdrCheck = self::isGuide($doc) ? null : CdrOwnership::inspect($doc, $cdrZip);
+        if ($cdrCheck !== null) {
+            $pseExtra['cdr_check'] = $cdrCheck;
+        }
+        if ($pseExtra !== []) {
+            $doc->setPseResponseJson(json_encode($pseExtra, JSON_UNESCAPED_UNICODE) ?: null);
         }
         if ($doc->getSentAt() === null) {
             $doc->setSentAt(new \DateTimeImmutable());
@@ -899,6 +913,82 @@ class FiscalCdrRecoveryService
         $this->logger->info('fiscal_tenant_sync_confirmed', ['uuid' => $doc->getDocumentUuid(), 'status' => $doc->getStatus()]);
 
         return ['ok' => true, 'tenant_sync_state' => FiscalDocument::TENANT_SYNC_SYNCED, 'message' => 'Estado sincronizado a la base de datos del tenant.'];
+    }
+
+    /**
+     * Acción EXPLÍCITA de una persona: REVOCA una aceptación que no es real (típicamente un CDR de otro comprobante con el
+     * mismo número, aceptado antes de la validación de fechas). El documento queda RECHAZADO, sin CDR, y se avisa al ERP con
+     * una marca explícita (`acceptance_revoked`) — sin ella el ERP conserva lo aceptado ante un 1033. La razón es
+     * obligatoria y queda en el documento y en el log. Los archivos CDR del disco no se borran (evidencia).
+     *
+     * @return array{ok: bool, status: string, tenant_sync_state: ?string, message: string}
+     */
+    public function revokeAcceptance(FiscalDocument $doc, string $reason, string $revokedBy = ''): array
+    {
+        $reason = trim($reason);
+        $fail = static fn (string $m): array => ['ok' => false, 'status' => $doc->getStatus(), 'tenant_sync_state' => $doc->getTenantSyncState(), 'message' => $m];
+        if (!in_array($doc->getStatus(), [FiscalDocument::STATUS_ACCEPTED, FiscalDocument::STATUS_OBSERVED], true)) {
+            return $fail('Solo se puede revocar un comprobante aceptado u observado; este está en estado «' . $doc->getStatus() . '».');
+        }
+        if (mb_strlen($reason) < 10) {
+            return $fail('Indique la razón de la revocación (mínimo 10 caracteres): quedará registrada.');
+        }
+
+        $previous = trim((string) $doc->getSunatCode() . ' ' . (string) $doc->getSunatMessage());
+        $now = new \DateTimeImmutable();
+        $doc->setStatus(FiscalDocument::STATUS_REJECTED);
+        $doc->setSunatCode('1033');
+        $doc->setSunatMessage('ACEPTACIÓN REVOCADA: ' . $reason . '. El comprobante NO fue aceptado por SUNAT con estos datos.');
+        $doc->setCdrUrl(null);
+        $doc->setAcceptedAt(null);
+        $doc->setRejectedAt($now);
+        $doc->setErrorType(FiscalDocument::ERROR_BUSINESS);
+        $doc->setRetryable(false);
+        $doc->setNextRetryAt(null);
+        $doc->setTenantSyncReason(self::REVOKED_MARK . $reason);
+        $doc->setTenantSyncDecidedAt($now);
+        $doc->setPseResponseJson(json_encode([
+            'revoked_acceptance' => [
+                'reason' => $reason,
+                'by' => $revokedBy !== '' ? $revokedBy : null,
+                'at' => $now->format(DATE_ATOM),
+                'previous' => $previous,
+            ],
+        ], JSON_UNESCAPED_UNICODE) ?: null);
+        $this->em->flush();
+
+        $this->logger->warning('fiscal_acceptance_revoked', [
+            'uuid' => $doc->getDocumentUuid(),
+            'series_number' => $doc->getSeries() . '-' . $doc->getNumber(),
+            'reason' => $reason,
+            'by' => $revokedBy,
+            'previous' => $previous,
+        ]);
+
+        // Aviso al ERP (el webhook agrega acceptance_revoked a partir de REVOKED_MARK; la cola de reintento también).
+        $synced = true;
+        try {
+            $this->webhook->notifyStatus($doc);
+        } catch (\Throwable $e) {
+            $synced = false;
+            $this->logger->warning('fiscal_revoke_webhook_failed', ['uuid' => $doc->getDocumentUuid(), 'error' => $e->getMessage()]);
+            try {
+                $this->queue->push(FiscalQueueService::QUEUE_WEBHOOK_SYNC, ['document_uuid' => $doc->getDocumentUuid(), 'attempt' => 1]);
+            } catch (\Throwable) {
+                // sin cola: queda pendiente y se puede reintentar con «Sí, actualizar tenant»
+            }
+        }
+        $doc->setTenantSyncState($synced ? FiscalDocument::TENANT_SYNC_SYNCED : FiscalDocument::TENANT_SYNC_PENDING);
+        $this->em->flush();
+
+        return [
+            'ok' => true,
+            'status' => $doc->getStatus(),
+            'tenant_sync_state' => $doc->getTenantSyncState(),
+            'message' => $synced
+                ? 'Aceptación revocada: el comprobante quedó RECHAZADO y el estado se actualizó en el ERP del tenant.'
+                : 'Aceptación revocada en el facturador. No se pudo avisar al ERP ahora: quedó en cola de reintento o pendiente («Sí, actualizar tenant»).',
+        ];
     }
 
     /**
