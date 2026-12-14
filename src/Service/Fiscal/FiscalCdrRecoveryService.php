@@ -37,6 +37,9 @@ class FiscalCdrRecoveryService
     private FiscalStorageService $storage;
     private FiscalWebhookService $webhook;
     private FiscalQueueService $queue;
+    /** Veredicto interno: el CDR devuelto por SUNAT es de otro comprobante (mismo número, otra fecha). No habilita aceptar. */
+    private const VERDICT_FOREIGN_CDR = 'cdr_de_otro_comprobante';
+
     private PseAuthBuilder $pseAuthBuilder;
     private EntityManagerInterface $em;
     private LoggerInterface $logger;
@@ -132,6 +135,22 @@ class FiscalCdrRecoveryService
 
         // 1) CDR real → único camino que puede mover `status` (regla 2 de la sección 14).
         if ($cdrResponse instanceof CdrResponse && $cdrZip !== null && $cdrZip !== '') {
+            // SUNAT busca el CDR por serie y número, sin fecha ni monto: si el contribuyente ya usó esa serie antes (otro
+            // sistema), devuelve el CDR de OTRO comprobante. Ese CDR no se aplica: no es de este documento.
+            $foreign = self::isGuide($doc) ? null : CdrOwnership::mismatch($doc, $cdrZip);
+            if ($foreign !== null) {
+                $this->logger->warning('fiscal_cdr_recovered_belongs_to_other_document', [
+                    'uuid' => $doc->getDocumentUuid(),
+                    'series_number' => $doc->getSeries() . '-' . $doc->getNumber(),
+                    'reason' => $foreign,
+                ]);
+                $this->persistConsultDetail($doc, $mode, $consult, self::VERDICT_FOREIGN_CDR, null, $foreign);
+                $msg = $foreign . ' NO se aplicó: el comprobante no se marca como aceptado. Verifique en SUNAT (consulta de '
+                    . 'validez con fecha y monto) y use otra serie o corrija el correlativo.';
+
+                return $this->withQueried($this->withDetail($this->result(true, false, false, $doc, $msg), $detail), true);
+            }
+
             return $this->withQueried($this->withDetail($this->applyRecoveredCdr($doc, $cdrZip, $cdrResponse), $detail), true);
         }
 
@@ -319,7 +338,8 @@ class FiscalCdrRecoveryService
                 return 'SUNAT/PSE indica que el comprobante existe y fue ACEPTADO, pero todavía no se '
                     . 'recibió un CDR real. No se marca como aceptado automáticamente — revise la '
                     . 'respuesta cruda y, si corresponde, use "Marcar como aceptado sin CDR" para '
-                    . 'confirmarlo manualmente.'
+                    . 'confirmarlo manualmente. OJO: la consulta de SUNAT es por serie y número, sin fecha ni monto; si la '
+                    . 'serie se usó antes en otro sistema puede referirse a otro comprobante — confirme en SUNAT con fecha y monto.'
                     . ($statusMessage !== '' ? ' Detalle: ' . $statusMessage : '');
             case SunatValidityClassifier::NOT_FOUND:
                 return 'SUNAT indica que el comprobante NO existe (no fue recibido). '
