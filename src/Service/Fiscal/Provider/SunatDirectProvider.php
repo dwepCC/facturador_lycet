@@ -20,6 +20,20 @@ class SunatDirectProvider extends AbstractFiscalProvider
     private SeeFactory $seeFactory;
     private string $dataPath;
 
+    /**
+     * Se invoca con (xmlFirmado, hash) apenas se firma y ANTES de hablar con SUNAT: así el hash (que es
+     * el DigestValue del XML firmado, no lo entrega SUNAT) queda guardado aunque SUNAT no responda, y el
+     * sistema que consume el facturador puede imprimir su representación sin esperar el CDR.
+     *
+     * @var callable|null
+     */
+    private $onSigned = null;
+
+    public function setOnSigned(?callable $onSigned): void
+    {
+        $this->onSigned = $onSigned;
+    }
+
     public function __construct(SeeFactory $seeFactory, string $dataPath)
     {
         $this->seeFactory = $seeFactory;
@@ -90,6 +104,7 @@ class SunatDirectProvider extends AbstractFiscalProvider
     ): FiscalEmitResult {
         $ruc = trim((string) $greenterDoc->getCompany()->getRuc());
         $see = $this->seeFactory->build($documentClass, $ruc);
+        $this->notifySigned($see, $greenterDoc);
         $result = $see->send($greenterDoc);
         $signedXml = $see->getFactory()->getLastXml();
 
@@ -160,6 +175,26 @@ class SunatDirectProvider extends AbstractFiscalProvider
         $out->sunatResponse = ['raw' => json_decode(json_encode($result), true)];
 
         return $out;
+    }
+
+    /**
+     * Firma sin enviar y avisa al llamador. Nunca debe impedir el envío: si algo falla aquí, el envío
+     * normal firma de nuevo y entrega el hash como siempre.
+     */
+    private function notifySigned(object $see, DocumentInterface $greenterDoc): void
+    {
+        if ($this->onSigned === null) {
+            return;
+        }
+        try {
+            $signed = (string) $see->getXmlSigned($greenterDoc);
+            $hash = $this->extractHash($signed);
+            if ($signed !== '' && $hash !== '') {
+                ($this->onSigned)($signed, $hash);
+            }
+        } catch (\Throwable $e) {
+            // el hash se obtendrá igual después del envío
+        }
     }
 
     private function extractHash(string $xml): string

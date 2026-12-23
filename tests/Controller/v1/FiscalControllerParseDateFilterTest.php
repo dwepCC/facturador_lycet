@@ -44,7 +44,8 @@ class FiscalControllerParseDateFilterTest extends TestCase
             $this->createMock(FiscalDocumentPdfResolver::class),
             $this->createMock(FiscalCdrConsultProcessor::class),
             $this->createMock(FiscalCdrRecoveryService::class),
-            $this->createMock(EntityManagerInterface::class)
+            $this->createMock(EntityManagerInterface::class),
+            $this->createMock(\App\Service\ApiClientContext::class)
         );
     }
 

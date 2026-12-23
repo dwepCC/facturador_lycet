@@ -8,6 +8,7 @@ use App\Entity\FiscalDocument;
 use App\Entity\Empresa;
 use App\Repository\EmpresaRepository;
 use App\Repository\FiscalDocumentRepository;
+use App\Service\ApiClientContext;
 use App\Service\Fiscal\CdrNormalizer;
 use App\Service\Fiscal\FiscalBulkActionService;
 use App\Service\Fiscal\FiscalCdrConsultProcessor;
@@ -26,6 +27,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\Routing\Annotation\Route;
 
 /**
@@ -61,6 +63,7 @@ class FiscalController extends AbstractController
     private FiscalCdrConsultProcessor $cdrConsult;
     private FiscalCdrRecoveryService $cdrRecovery;
     private EntityManagerInterface $em;
+    private ApiClientContext $clientContext;
 
     public function __construct(
         FiscalDocumentService $documentService,
@@ -75,7 +78,8 @@ class FiscalController extends AbstractController
         FiscalDocumentPdfResolver $pdfResolver,
         FiscalCdrConsultProcessor $cdrConsult,
         FiscalCdrRecoveryService $cdrRecovery,
-        EntityManagerInterface $em
+        EntityManagerInterface $em,
+        ApiClientContext $clientContext
     ) {
         $this->documentService = $documentService;
         $this->repo = $repo;
@@ -90,6 +94,7 @@ class FiscalController extends AbstractController
         $this->cdrConsult = $cdrConsult;
         $this->cdrRecovery = $cdrRecovery;
         $this->em = $em;
+        $this->clientContext = $clientContext;
     }
 
     /**
@@ -103,12 +108,16 @@ class FiscalController extends AbstractController
         }
 
         try {
+            $payload = $this->clientContext->scopePayload($payload);
+            $this->clientContext->assertCanOperate((string) ($payload['ruc'] ?? ''));
             $doc = $this->documentService->enqueue($payload);
             return new JsonResponse([
                 'document_uuid' => $doc->getDocumentUuid(),
                 'status' => $doc->getStatus(),
                 'queued_at' => $doc->getQueuedAt() ? $doc->getQueuedAt()->format(DATE_ATOM) : null,
             ], Response::HTTP_ACCEPTED);
+        } catch (AccessDeniedHttpException $e) {
+            return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_FORBIDDEN);
         } catch (\InvalidArgumentException $e) {
             return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         } catch (\Throwable $e) {
@@ -128,7 +137,8 @@ class FiscalController extends AbstractController
             return new JsonResponse(['error' => 'JSON inválido'], Response::HTTP_BAD_REQUEST);
         }
         try {
-            $status = $this->companySyncService->sync($payload);
+            $payload = $this->clientContext->scopePayload($payload);
+            $status = $this->companySyncService->sync($payload, $this->clientContext->consumer());
             return new JsonResponse(['ok' => true, 'status' => $status], Response::HTTP_OK);
         } catch (\InvalidArgumentException $e) {
             return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
@@ -149,8 +159,11 @@ class FiscalController extends AbstractController
             return new JsonResponse(['error' => 'JSON inválido'], Response::HTTP_BAD_REQUEST);
         }
         try {
+            $this->clientContext->assertCanOperate((string) ($payload['ruc'] ?? ''));
             $result = $this->connectionTestService->test($payload);
             return new JsonResponse($result, Response::HTTP_OK);
+        } catch (AccessDeniedHttpException $e) {
+            return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_FORBIDDEN);
         } catch (\InvalidArgumentException $e) {
             return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         } catch (\Throwable $e) {
@@ -742,9 +755,12 @@ class FiscalController extends AbstractController
         $toStr = $request->query->get('to');
         $tenantId = $request->query->get('tenant_id');
 
+        // Un sistema con token propio solo ve sus comprobantes, diga lo que diga la consulta.
+        $client = $this->clientContext->client();
+
         return [
-            'tenant_slug' => $this->q($request, 'tenant_slug'),
-            'tenant_id' => $tenantId !== null && $tenantId !== '' ? (int) $tenantId : null,
+            'tenant_slug' => $client !== null ? $client->getTenantSlug() : $this->q($request, 'tenant_slug'),
+            'tenant_id' => $client !== null ? null : ($tenantId !== null && $tenantId !== '' ? (int) $tenantId : null),
             'sale_id' => $request->query->get('sale_id') !== null && $request->query->get('sale_id') !== ''
                 ? (int) $request->query->get('sale_id') : null,
             'status' => $this->q($request, 'status'),
@@ -832,6 +848,8 @@ class FiscalController extends AbstractController
         $filters = [
             'ruc' => $this->q($request, 'ruc'),
             'tenant_slug' => $this->q($request, 'tenant_slug'),
+            // Un sistema solo ve sus empresas; el panel puede filtrar por sistema.
+            'consumer' => $this->clientContext->consumer() ?? $this->q($request, 'consumer'),
             'send_mode' => $this->q($request, 'send_mode'),
             'connection_status' => $this->q($request, 'connection_status'),
             'q' => $this->q($request, 'q'),
@@ -882,6 +900,7 @@ class FiscalController extends AbstractController
             'ruc' => $empresa->getRuc(),
             'tenant_id' => $empresa->getTenantId(),
             'tenant_slug' => $empresa->getTenantSlug(),
+            'consumer' => $empresa->getConsumer(),
             'ambiente' => $empresa->getAmbiente(),
             'send_mode' => $sendMode,
             'send_mode_label' => $isPse ? 'PSE' : 'SUNAT directo',

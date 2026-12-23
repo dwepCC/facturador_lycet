@@ -97,6 +97,23 @@ class EmpresasService
         }
     }
 
+    /**
+     * Verifica que la empresa pertenezca al sistema indicado. Sin sistema (panel de administración)
+     * no se restringe. Una empresa que aún no existe no tiene dueño: puede crearla cualquiera.
+     *
+     * @throws EmpresaDatosInvalidosException Si pertenece a otro sistema
+     */
+    public function assertOwnedBy(string $ruc, ?string $consumer): void
+    {
+        if ($consumer === null) {
+            return;
+        }
+        $entity = $this->empresaRepository->findByRuc(trim($ruc));
+        if ($entity !== null && $entity->getConsumer() !== strtolower(trim($consumer))) {
+            throw new EmpresaDatosInvalidosException(trim($ruc), 'La empresa pertenece a otro sistema: no se puede modificar con este acceso.');
+        }
+    }
+
     public function findEntityByRuc(string $ruc): ?Empresa
     {
         return $this->empresaRepository->findByRuc(trim($ruc));
@@ -187,7 +204,7 @@ class EmpresasService
      * @param array<string, array> $empresas RUC => [ SOL_USER?, SOL_PASS?, ambiente?, certificate_base64?, logo_base64?, ... ]
      * @throws EmpresaDatosInvalidosException Si al crear falta SOL_USER o SOL_PASS, o RUC vacío
      */
-    public function addOrUpdateEmpresas(array $empresas): void
+    public function addOrUpdateEmpresas(array $empresas, ?string $consumer = null): void
     {
         $empresas = array_filter($empresas, function ($v, $k) {
             return (is_string($k) || is_int($k)) && trim((string) $k) !== '' && is_array($v);
@@ -206,6 +223,11 @@ class EmpresasService
             }
 
             $isUpdate = isset($current[$ruc]);
+            // Una empresa es de un solo sistema: otro sistema no puede pisarla (se valida antes de
+            // escribir certificado o logo en disco).
+            if ($isUpdate) {
+                $this->assertOwnedBy($ruc, $consumer);
+            }
 
             $certBase64 = $config['certificate_base64'] ?? $config['certificateBase64'] ?? null;
             $logoBase64 = $config['logo_base64'] ?? $config['logoBase64'] ?? null;
@@ -293,6 +315,8 @@ class EmpresasService
             if ($entity === null) {
                 $entity = new Empresa();
                 $entity->setRuc($ruc);
+                // Solo al crearla: quien la da de alta es su dueño (sin sistema indicado, el histórico).
+                $entity->setConsumer($consumer ?? Empresa::DEFAULT_CONSUMER);
             }
 
             $entity->setSolUser((string) ($entry['SOL_USER'] ?? ''));
@@ -403,7 +427,7 @@ class EmpresasService
      * @throws EmpresaNoRegistradaException Si el RUC no está en la BD
      * @throws EmpresaDatosInvalidosException Si el ambiente no es válido o faltan datos para producción
      */
-    public function updateAmbiente(string $ruc, string $ambiente): void
+    public function updateAmbiente(string $ruc, string $ambiente, ?string $consumer = null): void
     {
         $ruc = trim($ruc);
         if ($ruc === '') {
@@ -413,6 +437,7 @@ class EmpresasService
         if ($entity === null) {
             throw new EmpresaNoRegistradaException($ruc);
         }
+        $this->assertOwnedBy($ruc, $consumer);
         $ambiente = $this->normalizeAmbiente($ambiente);
 
         if ($ambiente === 'produccion' && $entity->getSendMode() !== 'pse') {

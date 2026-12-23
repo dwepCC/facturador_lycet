@@ -15,6 +15,9 @@ use Doctrine\ORM\Mapping as ORM;
  */
 class Empresa
 {
+    /** Sistema al que pertenece toda empresa que no se haya asignado a otro (el histórico). */
+    public const DEFAULT_CONSUMER = 'tukifac';
+
     /**
      * @ORM\Id
      * @ORM\Column(type="string", length=11)
@@ -38,6 +41,13 @@ class Empresa
      * @ORM\Column(type="string", length=20, options={"default":"pruebas"})
      */
     private string $ambiente = 'pruebas';
+
+    /**
+     * Sistema dueño de la empresa: tukifac | zcontable | ... (slug de api_client). Cada sistema solo
+     * ve y opera las suyas.
+     * @ORM\Column(type="string", length=50, options={"default":"tukifac"})
+     */
+    private string $consumer = self::DEFAULT_CONSUMER;
 
     /** @ORM\Column(type="integer", nullable=true) */
     private ?int $tenantId = null;
@@ -230,4 +240,6 @@ class Empresa
     public function setGreClientId(?string $v): self { $this->greClientId = $v; return $this; }
     public function getGreClientSecret(): ?string { return $this->greClientSecret; }
     public function setGreClientSecret(?string $v): self { $this->greClientSecret = $v; return $this; }
+    public function getConsumer(): string { return $this->consumer; }
+    public function setConsumer(string $v): self { $this->consumer = strtolower(trim($v)) ?: self::DEFAULT_CONSUMER; return $this; }
 }

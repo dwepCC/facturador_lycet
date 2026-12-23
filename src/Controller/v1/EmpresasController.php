@@ -4,6 +4,7 @@ namespace App\Controller\v1;
 
 use App\Exception\EmpresaDatosInvalidosException;
 use App\Exception\EmpresaNoRegistradaException;
+use App\Service\ApiClientContext;
 use App\Service\EmpresasService;
 use App\Service\Fiscal\FiscalCompanySyncService;
 use Psr\Log\LoggerInterface;
@@ -28,15 +29,18 @@ class EmpresasController extends AbstractController
 {
     private EmpresasService $empresasService;
     private FiscalCompanySyncService $fiscalSyncService;
+    private ApiClientContext $clientContext;
     private ?LoggerInterface $logger;
 
     public function __construct(
         EmpresasService $empresasService,
         FiscalCompanySyncService $fiscalSyncService,
+        ApiClientContext $clientContext,
         ?LoggerInterface $logger = null
     ) {
         $this->empresasService = $empresasService;
         $this->fiscalSyncService = $fiscalSyncService;
+        $this->clientContext = $clientContext;
         $this->logger = $logger;
     }
 
@@ -48,6 +52,13 @@ class EmpresasController extends AbstractController
     public function list(Request $request): JsonResponse
     {
         $empresas = $this->empresasService->getEmpresas();
+        // Cada sistema ve solo sus empresas.
+        $consumer = $this->clientContext->consumer();
+        if ($consumer !== null) {
+            $empresas = array_filter($empresas, static function (array $row) use ($consumer): bool {
+                return ($row['consumer'] ?? 'tukifac') === $consumer;
+            });
+        }
         return new JsonResponse($empresas);
     }
 
@@ -60,7 +71,7 @@ class EmpresasController extends AbstractController
     {
         $empresas = $this->empresasService->getEmpresas();
         $ruc = trim($ruc);
-        if (!isset($empresas[$ruc])) {
+        if (!isset($empresas[$ruc]) || !$this->clientContext->canSee($ruc)) {
             return new JsonResponse(['error' => 'Empresa no registrada para el RUC indicado.', 'ruc' => $ruc], Response::HTTP_NOT_FOUND);
         }
         return new JsonResponse($empresas[$ruc]);
@@ -75,7 +86,7 @@ class EmpresasController extends AbstractController
     {
         $ruc = trim($ruc);
         $empresas = $this->empresasService->getEmpresas();
-        if (!isset($empresas[$ruc])) {
+        if (!isset($empresas[$ruc]) || !$this->clientContext->canSee($ruc)) {
             return new JsonResponse(['error' => 'Empresa no registrada', 'ruc' => $ruc], Response::HTTP_NOT_FOUND);
         }
         $entity = $this->empresasService->findEntityByRuc($ruc);
@@ -121,8 +132,15 @@ class EmpresasController extends AbstractController
             }
         }
 
+        // A un sistema con token propio se le impone su tenant; la empresa nueva queda a su nombre.
+        foreach ($empresas as $ruc => $config) {
+            if (is_array($config)) {
+                $empresas[$ruc] = $this->clientContext->scopePayload($config);
+            }
+        }
+
         try {
-            $this->empresasService->addOrUpdateEmpresas($empresas);
+            $this->empresasService->addOrUpdateEmpresas($empresas, $this->clientContext->consumer());
         } catch (EmpresaDatosInvalidosException $e) {
             return new JsonResponse([
                 'error' => $e->getMessage(),
@@ -155,7 +173,7 @@ class EmpresasController extends AbstractController
         }
 
         try {
-            $this->empresasService->updateAmbiente($ruc, $ambiente);
+            $this->empresasService->updateAmbiente($ruc, $ambiente, $this->clientContext->consumer());
         } catch (EmpresaNoRegistradaException $e) {
             return new JsonResponse(['error' => $e->getMessage(), 'ruc' => $e->getRuc()], Response::HTTP_NOT_FOUND);
         } catch (EmpresaDatosInvalidosException $e) {

@@ -81,7 +81,8 @@ class FiscalControllerAttendActionTest extends TestCase
             $this->createMock(FiscalDocumentPdfResolver::class),
             $this->createMock(FiscalCdrConsultProcessor::class),
             $this->createMock(FiscalCdrRecoveryService::class),
-            $em
+            $em,
+            $this->createMock(\App\Service\ApiClientContext::class)
         );
 
         return [$controller, $em];

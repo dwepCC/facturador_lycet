@@ -39,7 +39,7 @@ class FiscalCompanySyncService
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
-    public function sync(array $payload): array
+    public function sync(array $payload, ?string $consumer = null): array
     {
         $ruc = trim((string) ($payload['ruc'] ?? ''));
         if ($ruc === '') {
@@ -58,7 +58,7 @@ class FiscalCompanySyncService
         $this->validateByMode($sendMode, $payload, $provider);
 
         $entry = $this->buildEmpresaEntry($payload, $sendMode, $provider);
-        $this->empresasService->addOrUpdateEmpresas([$ruc => $entry]);
+        $this->empresasService->addOrUpdateEmpresas([$ruc => $entry], $consumer);
 
         $entity = $this->empresaRepository->findByRuc($ruc);
         if ($entity !== null) {

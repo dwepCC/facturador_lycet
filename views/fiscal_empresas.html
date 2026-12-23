@@ -24,6 +24,7 @@
     <div class="dash-card dash-filters">
       <input id="ruc" placeholder="RUC (11 dígitos)" maxlength="11">
       <input id="tenant_slug" placeholder="Tenant slug">
+      <input id="consumer" placeholder="Sistema (tukifac, zcontable…)" title="Sistema dueño de la empresa">
       <input id="q" placeholder="Buscar (RUC, tenant, proveedor…)">
       <input id="from" type="date" title="Última verificación desde">
       <input id="to" type="date" title="Última verificación hasta">
@@ -57,6 +58,7 @@
           <thead>
             <tr>
               <th>RUC</th>
+              <th>Sistema</th>
               <th>Tenant</th>
               <th>Ambiente</th>
               <th>Modo</th>
@@ -117,6 +119,7 @@
       const f = {
         ruc: qs('ruc').value.trim(),
         tenant_slug: qs('tenant_slug').value.trim(),
+        consumer: qs('consumer').value.trim(),
         q: qs('q').value.trim(),
         from: qs('from').value,
         to: qs('to').value,
@@ -160,7 +163,7 @@
       const items = data.items || [];
       const tbody = qs('rows');
       if (!items.length) {
-        tbody.innerHTML = '<tr><td colspan="9">Sin resultados</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10">Sin resultados</td></tr>';
       } else {
         tbody.innerHTML = items.map(row => {
           const conn = row.connection_status || '';
@@ -169,6 +172,7 @@
           const amb = envLabel[String(row.ambiente || '').toLowerCase()] || row.ambiente || '—';
           return `<tr>
             <td><code>${escapeHtml(row.ruc || '')}</code></td>
+            <td><span class="badge${row.consumer && row.consumer !== 'tukifac' ? ' badge-warn' : ' badge-ok'}">${escapeHtml(row.consumer || 'tukifac')}</span></td>
             <td>${escapeHtml(row.tenant_slug || '—')}</td>
             <td>${escapeHtml(amb)}</td>
             <td><span class="badge${row.send_mode === 'pse' ? ' badge-warn' : ' badge-ok'}">${escapeHtml(mode)}</span></td>

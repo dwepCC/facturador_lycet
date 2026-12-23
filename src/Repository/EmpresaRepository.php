@@ -38,6 +38,7 @@ class EmpresaRepository extends ServiceEntityRepository
                 'ambiente' => $e->getAmbiente(),
                 'tenant_id' => $e->getTenantId(),
                 'tenant_slug' => $e->getTenantSlug(),
+                'consumer' => $e->getConsumer(),
                 'send_mode' => $e->getSendMode(),
                 'provider' => $e->getProvider(),
                 'connection_type' => $e->getConnectionType(),
@@ -140,6 +141,9 @@ class EmpresaRepository extends ServiceEntityRepository
         }
         if (!empty($filters['tenant_slug'])) {
             $qb->andWhere('e.tenantSlug = :slug')->setParameter('slug', (string) $filters['tenant_slug']);
+        }
+        if (!empty($filters['consumer'])) {
+            $qb->andWhere('e.consumer = :consumer')->setParameter('consumer', strtolower(trim((string) $filters['consumer'])));
         }
         if (!empty($filters['send_mode'])) {
             $qb->andWhere('e.sendMode = :sendMode')->setParameter('sendMode', (string) $filters['send_mode']);

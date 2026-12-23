@@ -6,6 +6,7 @@ namespace App\Service\Fiscal;
 
 use App\Entity\FiscalDocument;
 use App\Entity\FiscalWebhookEvent;
+use App\Repository\ApiClientRepository;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 
@@ -18,22 +19,42 @@ class FiscalWebhookService
     private ?string $erpWebhookKey;
     private LoggerInterface $logger;
     private EntityManagerInterface $em;
+    private ?ApiClientRepository $clients;
 
     public function __construct(
         ?string $erpWebhookUrl,
         ?string $erpWebhookKey,
         LoggerInterface $logger,
-        EntityManagerInterface $em
+        EntityManagerInterface $em,
+        ?ApiClientRepository $clients = null
     ) {
         $this->erpWebhookUrl = $erpWebhookUrl !== '' && $erpWebhookUrl !== null ? $erpWebhookUrl : null;
         $this->erpWebhookKey = $erpWebhookKey !== '' && $erpWebhookKey !== null ? $erpWebhookKey : null;
         $this->logger = $logger;
         $this->em = $em;
+        $this->clients = $clients;
+    }
+
+    /**
+     * A dónde se avisa el estado de un comprobante: si pertenece a un sistema con token propio, a su
+     * dirección (o a ninguna, si no la configuró); si no, al ERP histórico (variables ERP_WEBHOOK_*).
+     *
+     * @return array{0: ?string, 1: ?string} [url, clave]
+     */
+    private function webhookTarget(FiscalDocument $doc): array
+    {
+        $client = $this->clients !== null ? $this->clients->findBySlug($doc->getTenantSlug()) : null;
+        if ($client !== null) {
+            return [$client->getWebhookUrl(), $client->getWebhookKey()];
+        }
+
+        return [$this->erpWebhookUrl, $this->erpWebhookKey];
     }
 
     public function notifyStatus(FiscalDocument $doc): void
     {
-        if ($this->erpWebhookUrl === null) {
+        [$webhookUrl, $webhookKey] = $this->webhookTarget($doc);
+        if ($webhookUrl === null) {
             return;
         }
 
@@ -51,14 +72,14 @@ class FiscalWebhookService
         $log->setPayloadHash(hash('sha256', $body));
 
         $headers = ['Content-Type: application/json'];
-        if ($this->erpWebhookKey !== null) {
-            $sig = hash_hmac('sha256', $body, $this->erpWebhookKey);
-            $headers[] = 'X-Internal-Key: ' . $this->erpWebhookKey;
+        if ($webhookKey !== null) {
+            $sig = hash_hmac('sha256', $body, $webhookKey);
+            $headers[] = 'X-Internal-Key: ' . $webhookKey;
             $headers[] = 'X-Fiscal-Signature: sha256=' . $sig;
             $headers[] = 'X-Fiscal-Event-Id: ' . $eventKey;
         }
 
-        $ch = curl_init($this->erpWebhookUrl);
+        $ch = curl_init($webhookUrl);
         if ($ch === false) {
             throw new \RuntimeException('curl_init failed');
         }

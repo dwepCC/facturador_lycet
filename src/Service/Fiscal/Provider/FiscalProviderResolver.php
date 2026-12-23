@@ -32,7 +32,8 @@ class FiscalProviderResolver
         FiscalDocument $doc,
         Empresa $empresa,
         string $documentClass,
-        DocumentInterface $greenterDoc
+        DocumentInterface $greenterDoc,
+        ?callable $onSigned = null
     ): FiscalEmitResult {
         $this->applyEmpresaMode($doc, $empresa);
 
@@ -45,7 +46,16 @@ class FiscalProviderResolver
 
         foreach ($this->providers as $provider) {
             if ($provider->supports($doc, $empresa)) {
-                return $provider->emit($doc, $empresa, $documentClass, $greenterDoc);
+                if ($provider instanceof SunatDirectProvider) {
+                    $provider->setOnSigned($onSigned);
+                }
+                try {
+                    return $provider->emit($doc, $empresa, $documentClass, $greenterDoc);
+                } finally {
+                    if ($provider instanceof SunatDirectProvider) {
+                        $provider->setOnSigned(null);
+                    }
+                }
             }
         }
         throw new \RuntimeException('No hay proveedor fiscal para send_mode=' . ($doc->getSendMode() ?? 'null'));
@@ -119,6 +129,9 @@ class FiscalProviderResolver
     public function validateConnection(Empresa $empresa): FiscalConnectionResult
     {
         $doc = new FiscalDocument();
+        // Documento de prueba: algunos proveedores (SUNAT directo) leen el tipo en supports().
+        $doc->setDocumentType('01');
+        $doc->setSnapshotJson('{}');
         $doc->setSendMode($empresa->getSendMode());
         $doc->setProvider($empresa->getProvider());
         foreach ($this->providers as $provider) {

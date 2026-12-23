@@ -166,7 +166,16 @@ class FiscalEmitProcessor
                 ]);
             });
 
-            $result = $this->providerResolver->emit($doc, $empresa, $documentClass, $greenterDoc);
+            // El hash es el DigestValue del XML firmado: se guarda apenas se firma, antes de hablar con
+            // SUNAT, para que quien consume el facturador pueda imprimir sin esperar el CDR (ni depender
+            // de que SUNAT esté disponible).
+            $onSigned = function (string $signedXml, string $hash) use ($doc): void {
+                $early = new FiscalEmitResult();
+                $early->signedXml = $signedXml;
+                $early->hash = $hash;
+                $this->storeSignedXmlIfMissing($doc, $early, 'fiscal_presign_store_failed');
+            };
+            $result = $this->providerResolver->emit($doc, $empresa, $documentClass, $greenterDoc, $onSigned);
 
             if ($this->handleTicketOnlyResult($doc, $documentClass, $greenterDoc, $result, $providerName, $attemptNum, $started, $empresa)) {
                 return;
@@ -219,7 +228,13 @@ class FiscalEmitProcessor
             }
 
             if (($result->pdf === null || $result->pdf === '') && FiscalDocumentClassResolver::supportsPdf($documentClass)) {
-                $result->pdf = $this->pdfService->render($documentClass, $greenterDoc, $signedXml);
+                try {
+                    $result->pdf = $this->pdfService->render($documentClass, $greenterDoc, $signedXml);
+                } catch (\Throwable $e) {
+                    // El PDF del facturador es accesorio (el sistema que emite genera el suyo): no debe
+                    // tumbar ni repetir un envío que SUNAT ya recibió.
+                    $this->logger->warning('fiscal_pdf_render_failed', ['document_uuid' => $doc->getDocumentUuid(), 'error' => $e->getMessage()]);
+                }
             }
 
             $stored = $this->storage->store(
@@ -456,7 +471,12 @@ class FiscalEmitProcessor
         if ($signedXml !== '') {
             $pdf = $result->pdf ?? null;
             if (($pdf === null || $pdf === '') && FiscalDocumentClassResolver::supportsPdf($documentClass)) {
-                $pdf = $this->pdfService->render($documentClass, $greenterDoc, $signedXml);
+                try {
+                    $pdf = $this->pdfService->render($documentClass, $greenterDoc, $signedXml);
+                } catch (\Throwable $e) {
+                    $this->logger->warning('fiscal_pdf_render_failed', ['document_uuid' => $doc->getDocumentUuid(), 'error' => $e->getMessage()]);
+                    $pdf = null;
+                }
             }
             $stored = $this->storage->store(
                 $doc->getTenantSlug(),

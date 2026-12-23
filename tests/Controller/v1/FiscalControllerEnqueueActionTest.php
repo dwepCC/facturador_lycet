@@ -114,7 +114,8 @@ class FiscalControllerEnqueueActionTest extends TestCase
             $this->createMock(FiscalDocumentPdfResolver::class),
             $this->createMock(FiscalCdrConsultProcessor::class),
             $this->createMock(FiscalCdrRecoveryService::class),
-            $em
+            $em,
+            $this->createMock(\App\Service\ApiClientContext::class)
         );
 
         return [$controller, $repo, $queue, $em];
@@ -232,7 +233,8 @@ class FiscalControllerEnqueueActionTest extends TestCase
             $this->createMock(FiscalDocumentPdfResolver::class),
             $this->createMock(FiscalCdrConsultProcessor::class),
             $this->createMock(FiscalCdrRecoveryService::class),
-            $this->createMock(EntityManagerInterface::class)
+            $this->createMock(EntityManagerInterface::class),
+            $this->createMock(\App\Service\ApiClientContext::class)
         );
 
         $result = $this->invokeEnqueue($controller, 'missing-uuid', 'queued');
