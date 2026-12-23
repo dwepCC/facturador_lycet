@@ -22,6 +22,7 @@ final class FiscalUiAssets
         $links = [
             'dashboard' => ['/dashboard', 'Comprobantes'],
             'empresas' => ['/dashboard/empresas', 'Empresas'],
+            'conexiones' => ['/dashboard/conexiones', 'Conexiones'],
         ];
         $html = '<nav class="dash-nav" aria-label="Secciones del panel">';
         foreach ($links as $key => [$href, $label]) {

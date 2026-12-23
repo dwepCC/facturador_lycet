@@ -49,6 +49,16 @@ class Empresa
      */
     private string $consumer = self::DEFAULT_CONSUMER;
 
+    /**
+     * Sistema que pidió quedarse con esta empresa (ya tiene otro dueño); un administrador del panel
+     * aprueba o rechaza el traspaso.
+     * @ORM\Column(type="string", length=50, nullable=true)
+     */
+    private ?string $transferRequestedBy = null;
+
+    /** @ORM\Column(type="datetime_immutable", nullable=true) */
+    private ?\DateTimeImmutable $transferRequestedAt = null;
+
     /** @ORM\Column(type="integer", nullable=true) */
     private ?int $tenantId = null;
 
@@ -240,6 +250,22 @@ class Empresa
     public function setGreClientId(?string $v): self { $this->greClientId = $v; return $this; }
     public function getGreClientSecret(): ?string { return $this->greClientSecret; }
     public function setGreClientSecret(?string $v): self { $this->greClientSecret = $v; return $this; }
+    public function getTransferRequestedBy(): ?string { return $this->transferRequestedBy; }
+    public function getTransferRequestedAt(): ?\DateTimeImmutable { return $this->transferRequestedAt; }
+    public function requestTransfer(string $consumer): self
+    {
+        $this->transferRequestedBy = strtolower(trim($consumer));
+        $this->transferRequestedAt = new \DateTimeImmutable();
+
+        return $this;
+    }
+    public function clearTransferRequest(): self
+    {
+        $this->transferRequestedBy = null;
+        $this->transferRequestedAt = null;
+
+        return $this;
+    }
     public function getConsumer(): string { return $this->consumer; }
     public function setConsumer(string $v): self { $this->consumer = strtolower(trim($v)) ?: self::DEFAULT_CONSUMER; return $this; }
 }

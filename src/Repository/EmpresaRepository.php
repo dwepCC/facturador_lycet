@@ -20,6 +20,20 @@ class EmpresaRepository extends ServiceEntityRepository
     }
 
     /**
+     * Empresas con un traspaso pedido por otro sistema (a la espera del administrador).
+     *
+     * @return Empresa[]
+     */
+    public function findPendingTransfers(): array
+    {
+        return $this->createQueryBuilder('e')
+            ->andWhere('e.transferRequestedBy IS NOT NULL')
+            ->orderBy('e.transferRequestedAt', 'ASC')
+            ->getQuery()
+            ->getResult();
+    }
+
+    /**
      * Devuelve todas las empresas como array [ ruc => [ SOL_USER => ..., ... ] ]
      * para compatibilidad con el formato esperado por SeeFactory y FileConfigProvider.
      *

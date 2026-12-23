@@ -59,6 +59,12 @@ class ApiClient
     /** @ORM\Column(type="datetime_immutable", nullable=true) */
     private ?\DateTimeImmutable $lastUsedAt = null;
 
+    /** Hash del código de enlace vigente (un solo uso). @ORM\Column(type="string", length=64, nullable=true) */
+    private ?string $pairingHash = null;
+
+    /** Hasta cuándo sirve el código de enlace. @ORM\Column(type="datetime_immutable", nullable=true) */
+    private ?\DateTimeImmutable $pairingExpiresAt = null;
+
     public function __construct(string $slug, string $name, string $tokenHash)
     {
         $this->slug = self::normalizeSlug($slug);
@@ -158,6 +164,54 @@ class ApiClient
     public function touch(): void
     {
         $this->lastUsedAt = new \DateTimeImmutable();
+    }
+
+    /** El código se normaliza (mayúsculas, sin guiones ni espacios) antes de calcular el hash. */
+    public static function normalizePairingCode(string $code): string
+    {
+        return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $code));
+    }
+
+    public static function hashPairingCode(string $code): string
+    {
+        return hash('sha256', 'pairing|' . self::normalizePairingCode($code));
+    }
+
+    public function startPairing(string $code, \DateTimeImmutable $expiresAt): self
+    {
+        $this->pairingHash = self::hashPairingCode($code);
+        $this->pairingExpiresAt = $expiresAt;
+
+        return $this;
+    }
+
+    public function clearPairing(): self
+    {
+        $this->pairingHash = null;
+        $this->pairingExpiresAt = null;
+
+        return $this;
+    }
+
+    /** ¿Hay un código de enlace vigente? */
+    public function hasValidPairing(?\DateTimeImmutable $now = null): bool
+    {
+        $now = $now ?? new \DateTimeImmutable();
+
+        return $this->pairingHash !== null
+            && $this->pairingExpiresAt !== null
+            && $this->pairingExpiresAt > $now;
+    }
+
+    public function getPairingExpiresAt(): ?\DateTimeImmutable
+    {
+        return $this->pairingExpiresAt;
+    }
+
+    /** Aún no ha canjeado un código: su token es un valor inservible hasta que se enlace. */
+    public function isAwaitingPairing(): bool
+    {
+        return $this->pairingHash !== null;
     }
 
     /** tenant_id que el facturador impone a los comprobantes de este sistema. */

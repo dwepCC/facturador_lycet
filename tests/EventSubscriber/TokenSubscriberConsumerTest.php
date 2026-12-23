@@ -97,6 +97,37 @@ class TokenSubscriberConsumerTest extends TestCase
         $this->dispatch($sub, 'GET', '/api/v1/fiscal/documents?token=');
     }
 
+    public function testRedeemingAPairingCodeNeedsNoToken(): void
+    {
+        $req = $this->dispatch($this->subscriber(), 'POST', '/api/v1/connect/redeem');
+        $this->assertNull($req->attributes->get(ApiClientContext::ATTR_CONSUMER));
+    }
+
+    public function testOnlyPostToRedeemIsPublic(): void
+    {
+        foreach ([['GET', '/api/v1/connect/redeem'], ['POST', '/api/v1/connect/otra'], ['GET', '/api/v1/fiscal/connections']] as [$method, $path]) {
+            try {
+                $this->dispatch($this->subscriber(), $method, $path);
+                $this->fail("debía rechazar $method $path");
+            } catch (AccessDeniedHttpException $e) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testASystemTokenCannotManageConnectionsOrTransfers(): void
+    {
+        foreach ([['GET', '/api/v1/fiscal/connections'], ['POST', '/api/v1/fiscal/connections'], ['POST', '/api/v1/fiscal/connections/transfers/20610043098/approve']] as [$method, $path]) {
+            $this->assertFalse(TokenSubscriber::isAllowedForClient($method, $path), "$method $path");
+            try {
+                $this->dispatch($this->subscriber(), $method, $path . '?token=' . self::ERP_TOKEN);
+                $this->fail("debía rechazar $method $path");
+            } catch (AccessDeniedHttpException $e) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
     public function testErpCannotUseLegacyOrOperationalRoutes(): void
     {
         $denied = [

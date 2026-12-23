@@ -6,9 +6,11 @@ namespace App\Controller\v1;
 
 use App\Entity\FiscalDocument;
 use App\Entity\Empresa;
+use App\Exception\EmpresaDeOtroSistemaException;
 use App\Repository\EmpresaRepository;
 use App\Repository\FiscalDocumentRepository;
 use App\Service\ApiClientContext;
+use App\Service\EmpresaTraspasoResponder;
 use App\Service\Fiscal\CdrNormalizer;
 use App\Service\Fiscal\FiscalBulkActionService;
 use App\Service\Fiscal\FiscalCdrConsultProcessor;
@@ -130,16 +132,20 @@ class FiscalController extends AbstractController
      *
      * @Route("/company-sync", methods={"POST"})
      */
-    public function companySync(Request $request): JsonResponse
+    public function companySync(Request $request, EmpresaTraspasoResponder $traspaso): JsonResponse
     {
         $payload = json_decode($request->getContent(), true);
         if (!is_array($payload)) {
             return new JsonResponse(['error' => 'JSON inválido'], Response::HTTP_BAD_REQUEST);
         }
+        $requestTransfer = filter_var($payload['request_transfer'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        unset($payload['request_transfer']);
         try {
             $payload = $this->clientContext->scopePayload($payload);
             $status = $this->companySyncService->sync($payload, $this->clientContext->consumer());
             return new JsonResponse(['ok' => true, 'status' => $status], Response::HTTP_OK);
+        } catch (EmpresaDeOtroSistemaException $e) {
+            return $traspaso->respond($e, $requestTransfer);
         } catch (\InvalidArgumentException $e) {
             return new JsonResponse(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         } catch (\Throwable $e) {

@@ -58,6 +58,11 @@ class TokenSubscriber implements EventSubscriberInterface
             return;
         }
 
+        // Canje del código de enlace: es lo único sin token (el código hace de credencial, un solo uso).
+        if ($request->getMethod() === 'POST' && rtrim($path, '/') === '/api/v1/connect/redeem') {
+            return;
+        }
+
         // Dashboard autenticado: API fiscal vía cookie de sesión (sin token en URL). Sin restricción.
         if (strpos($path, '/api/v1/fiscal') === 0 && $this->security->isGranted('ROLE_ADMIN')) {
             $this->releaseSessionLock($request);

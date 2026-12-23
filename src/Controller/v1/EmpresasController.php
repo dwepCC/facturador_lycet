@@ -3,8 +3,10 @@
 namespace App\Controller\v1;
 
 use App\Exception\EmpresaDatosInvalidosException;
+use App\Exception\EmpresaDeOtroSistemaException;
 use App\Exception\EmpresaNoRegistradaException;
 use App\Service\ApiClientContext;
+use App\Service\EmpresaTraspasoResponder;
 use App\Service\EmpresasService;
 use App\Service\Fiscal\FiscalCompanySyncService;
 use Psr\Log\LoggerInterface;
@@ -108,7 +110,7 @@ class EmpresasController extends AbstractController
      *
      * @Route("", methods={"POST"})
      */
-    public function createOrUpdate(Request $request): Response
+    public function createOrUpdate(Request $request, EmpresaTraspasoResponder $traspaso): Response
     {
         $content = $request->getContent();
         $data = json_decode($content, true);
@@ -139,8 +141,12 @@ class EmpresasController extends AbstractController
             }
         }
 
+        $requestTransfer = filter_var($data['request_transfer'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
         try {
             $this->empresasService->addOrUpdateEmpresas($empresas, $this->clientContext->consumer());
+        } catch (EmpresaDeOtroSistemaException $e) {
+            return $traspaso->respond($e, $requestTransfer);
         } catch (EmpresaDatosInvalidosException $e) {
             return new JsonResponse([
                 'error' => $e->getMessage(),

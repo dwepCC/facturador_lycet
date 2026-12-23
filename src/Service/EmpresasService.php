@@ -4,6 +4,7 @@ namespace App\Service;
 
 use App\Entity\Empresa;
 use App\Exception\EmpresaDatosInvalidosException;
+use App\Exception\EmpresaDeOtroSistemaException;
 use App\Exception\EmpresaNoRegistradaException;
 use App\Repository\EmpresaRepository;
 use App\Service\Fiscal\PemCertificateValidator;
@@ -110,8 +111,66 @@ class EmpresasService
         }
         $entity = $this->empresaRepository->findByRuc(trim($ruc));
         if ($entity !== null && $entity->getConsumer() !== strtolower(trim($consumer))) {
-            throw new EmpresaDatosInvalidosException(trim($ruc), 'La empresa pertenece a otro sistema: no se puede modificar con este acceso.');
+            throw new EmpresaDeOtroSistemaException(trim($ruc), $entity->getConsumer());
         }
+    }
+
+    /**
+     * Un sistema pide quedarse con una empresa que ya tiene otro dueño. No cambia nada hasta que un
+     * administrador del panel lo apruebe (approveTransfer).
+     *
+     * @throws EmpresaNoRegistradaException Si la empresa no existe (nada que traspasar)
+     */
+    public function requestTransfer(string $ruc, string $consumer): Empresa
+    {
+        $entity = $this->empresaRepository->findByRuc(trim($ruc));
+        if ($entity === null) {
+            throw new EmpresaNoRegistradaException(trim($ruc));
+        }
+        $consumer = strtolower(trim($consumer));
+        if ($entity->getConsumer() === $consumer) {
+            return $entity;
+        }
+        $entity->requestTransfer($consumer);
+        $this->em->flush();
+
+        return $entity;
+    }
+
+    /** El administrador acepta el traspaso: la empresa pasa al sistema que lo pidió. */
+    public function approveTransfer(string $ruc): Empresa
+    {
+        $entity = $this->empresaRepository->findByRuc(trim($ruc));
+        if ($entity === null) {
+            throw new EmpresaNoRegistradaException(trim($ruc));
+        }
+        $to = $entity->getTransferRequestedBy();
+        if ($to === null || $to === '') {
+            throw new EmpresaDatosInvalidosException(trim($ruc), 'Esta empresa no tiene un traspaso pendiente.');
+        }
+        $entity->setConsumer($to);
+        $entity->clearTransferRequest();
+        $this->em->flush();
+
+        return $entity;
+    }
+
+    public function rejectTransfer(string $ruc): Empresa
+    {
+        $entity = $this->empresaRepository->findByRuc(trim($ruc));
+        if ($entity === null) {
+            throw new EmpresaNoRegistradaException(trim($ruc));
+        }
+        $entity->clearTransferRequest();
+        $this->em->flush();
+
+        return $entity;
+    }
+
+    /** @return Empresa[] */
+    public function pendingTransfers(): array
+    {
+        return $this->empresaRepository->findPendingTransfers();
     }
 
     public function findEntityByRuc(string $ruc): ?Empresa

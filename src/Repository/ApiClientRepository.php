@@ -28,6 +28,15 @@ class ApiClientRepository extends ServiceEntityRepository
         return $client !== null && $client->isEnabled() ? $client : null;
     }
 
+    public function findByPairingCode(string $code): ?ApiClient
+    {
+        if (ApiClient::normalizePairingCode($code) === '') {
+            return null;
+        }
+
+        return $this->findOneBy(['pairingHash' => ApiClient::hashPairingCode($code)]);
+    }
+
     public function save(ApiClient $client): void
     {
         $this->getEntityManager()->persist($client);

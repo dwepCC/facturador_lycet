@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Conexiones — Panel Fiscal</title>
+  <link rel="stylesheet" href="__FISCAL_CSS__">
+</head>
+<body class="fiscal-ui">
+  <div class="dash-shell">
+    <header class="dash-header">
+      <div class="dash-title-wrap">
+        <h1>Conexiones</h1>
+        <p>Sistemas (ERP) que usan este facturador</p>
+      </div>
+      <div class="dash-user">
+        __DASH_NAV__
+        <span>Sesión: <strong>__USERNAME__</strong></span>
+        <a href="/change-password">Cambiar contraseña</a>
+        <a href="/logout">Salir</a>
+      </div>
+    </header>
+
+    <div class="dash-card" id="codeBox" style="display:none">
+      <h2 style="margin-top:0">Código de enlace</h2>
+      <p>En el ERP, vaya a <strong>Ajustes → Facturación electrónica → Conectar con el facturador</strong> e ingrese:</p>
+      <p>Dirección del facturador: <code id="codeUrl">__PUBLIC_URL__</code></p>
+      <p>Código: <code id="codeValue" style="font-size:1.4em;letter-spacing:.08em"></code></p>
+      <p class="hint-muted" id="codeInfo"></p>
+      <button class="btn btn-slate" id="btnCopy" type="button">Copiar código</button>
+      <button class="btn btn-slate" id="btnCloseCode" type="button">Cerrar</button>
+    </div>
+
+    <div class="dash-card dash-filters">
+      <input id="slug" placeholder="Identificador (ej. zcontable)" maxlength="50">
+      <input id="name" placeholder="Nombre (ej. ERP del estudio)" maxlength="100">
+      <button class="btn btn-indigo" id="btnCreate" type="button">Crear conexión y generar código</button>
+    </div>
+    <p class="hint-muted dash-hint">El código dura 15 minutos y sirve una sola vez. Al canjearlo, el ERP recibe su token y lo guarda solo: no hay que copiar nada más.</p>
+
+    <div class="dash-card" id="transfersCard" style="display:none">
+      <h2 style="margin-top:0">Traspasos pendientes</h2>
+      <p class="hint-muted">Un sistema pidió quedarse con una empresa que hoy pertenece a otro. Si aprueba, el sistema anterior deja de poder emitir con ese RUC.</p>
+      <div class="table-wrap">
+        <table class="dash-table">
+          <thead><tr><th>RUC</th><th>Hoy pertenece a</th><th>Lo pide</th><th>Solicitado</th><th></th></tr></thead>
+          <tbody id="transferRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="dash-card">
+      <div class="table-wrap">
+        <table class="dash-table">
+          <thead>
+            <tr>
+              <th>Sistema</th>
+              <th>Nombre</th>
+              <th>Estado</th>
+              <th>Empresas</th>
+              <th>Último uso</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API = '__API_BASE__';
+    const qs = id => document.getElementById(id);
+
+    const statusLabel = {
+      conectado: ['Conectado', 'badge-ok'],
+      pendiente: ['Esperando enlace', 'badge-warn'],
+      codigo_vencido: ['Código vencido', 'badge-err'],
+      desactivado: ['Desactivado', 'badge-err']
+    };
+
+    function escapeHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function formatDate(d) {
+      if (!d) return '—';
+      const dt = new Date(d);
+      return Number.isNaN(dt.getTime()) ? d : dt.toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' });
+    }
+
+    async function api(path, method, body) {
+      const r = await fetch(API + path, {
+        method: method || 'GET',
+        credentials: 'same-origin',
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined
+      });
+      if (r.status === 401 || r.status === 403) {
+        location.href = '/login';
+        throw new Error('Sesión expirada');
+      }
+      let data = {};
+      try { data = await r.json(); } catch (e) { /* sin cuerpo */ }
+      if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+      return data;
+    }
+
+    function showCode(code, expiresAt) {
+      qs('codeValue').textContent = code;
+      qs('codeInfo').textContent = 'Vence el ' + formatDate(expiresAt) + ' (si no lo usa a tiempo, genere otro)';
+      qs('codeBox').style.display = '';
+      qs('codeBox').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    async function load() {
+      const data = await api('/connections');
+      const items = data.items || [];
+      qs('rows').innerHTML = items.map(it => {
+        const st = statusLabel[it.status] || [it.status, 'badge-warn'];
+        const actions = it.legacy ? '<small class="hint-muted">Entra con su propio token</small>' : `
+          <button class="btn btn-slate" data-act="code" data-slug="${escapeHtml(it.slug)}" type="button">Nuevo código</button>
+          <button class="btn btn-slate" data-act="toggle" data-slug="${escapeHtml(it.slug)}" data-enabled="${it.enabled ? '1' : '0'}" type="button">${it.enabled ? 'Desactivar' : 'Activar'}</button>`;
+        return `<tr>
+          <td><code>${escapeHtml(it.slug)}</code></td>
+          <td>${escapeHtml(it.name)}</td>
+          <td><span class="badge ${st[1]}">${escapeHtml(st[0])}</span>${it.pairing_expires_at ? `<br><small class="hint-muted">código vence ${escapeHtml(formatDate(it.pairing_expires_at))}</small>` : ''}</td>
+          <td>${it.companies}</td>
+          <td>${formatDate(it.last_used_at)}</td>
+          <td>${actions}</td>
+        </tr>`;
+      }).join('');
+
+      const transfers = data.transfers || [];
+      qs('transfersCard').style.display = transfers.length ? '' : 'none';
+      qs('transferRows').innerHTML = transfers.map(t => `<tr>
+          <td><code>${escapeHtml(t.ruc)}</code></td>
+          <td>${escapeHtml(t.current_consumer)}</td>
+          <td><strong>${escapeHtml(t.requested_by)}</strong></td>
+          <td>${formatDate(t.requested_at)}</td>
+          <td>
+            <button class="btn btn-indigo" data-act="approve" data-ruc="${escapeHtml(t.ruc)}" data-from="${escapeHtml(t.current_consumer)}" data-to="${escapeHtml(t.requested_by)}" type="button">Aprobar</button>
+            <button class="btn btn-slate" data-act="reject" data-ruc="${escapeHtml(t.ruc)}" type="button">Rechazar</button>
+          </td>
+        </tr>`).join('');
+    }
+
+    function fail(e) { alert(e.message || 'No se pudo completar la acción'); }
+
+    qs('btnCreate').addEventListener('click', async () => {
+      const slug = qs('slug').value.trim().toLowerCase();
+      const name = qs('name').value.trim();
+      if (!slug) { alert('Escriba el identificador del sistema (ej. zcontable).'); return; }
+      try {
+        const r = await api('/connections', 'POST', { slug, name });
+        showCode(r.code, r.expires_at);
+        qs('slug').value = '';
+        qs('name').value = '';
+        await load();
+      } catch (e) { fail(e); }
+    });
+
+    document.addEventListener('click', async ev => {
+      const b = ev.target.closest('button[data-act]');
+      if (!b) return;
+      const act = b.dataset.act;
+      try {
+        if (act === 'code') {
+          const r = await api('/connections/' + b.dataset.slug + '/code', 'POST');
+          showCode(r.code, r.expires_at);
+        } else if (act === 'toggle') {
+          const enable = b.dataset.enabled !== '1';
+          if (!enable && !confirm('¿Desactivar esta conexión? Su token dejará de servir.')) return;
+          await api('/connections/' + b.dataset.slug + '/enabled', 'POST', { enabled: enable });
+        } else if (act === 'approve') {
+          if (!confirm('¿Pasar el RUC ' + b.dataset.ruc + ' de «' + b.dataset.from + '» a «' + b.dataset.to + '»?\n\n«' + b.dataset.from + '» dejará de poder emitir con ese RUC. Revise antes los correlativos de sus series.')) return;
+          await api('/connections/transfers/' + b.dataset.ruc + '/approve', 'POST');
+        } else if (act === 'reject') {
+          await api('/connections/transfers/' + b.dataset.ruc + '/reject', 'POST');
+        }
+        await load();
+      } catch (e) { fail(e); }
+    });
+
+    qs('btnCopy').addEventListener('click', () => {
+      navigator.clipboard && navigator.clipboard.writeText(qs('codeValue').textContent);
+    });
+    qs('btnCloseCode').addEventListener('click', () => { qs('codeBox').style.display = 'none'; qs('codeValue').textContent = ''; });
+
+    load().catch(fail);
+  </script>
+</body>
+</html>
