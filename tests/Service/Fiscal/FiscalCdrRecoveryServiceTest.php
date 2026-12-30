@@ -91,6 +91,67 @@ class FiscalCdrRecoveryServiceTest extends TestCase
         return $doc;
     }
 
+    /** Caso real: CDR con ReferenceID «RUC-TIPO-SERIE-NUMERO», por todo el flujo de recover(). */
+    public function testRecoverAppliesCdrWhoseReferenceIncludesRucAndType(): void
+    {
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ar:ApplicationResponse xmlns:ar="urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2"'
+            . ' xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"'
+            . ' xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">'
+            . '<cbc:ID>1</cbc:ID><cbc:ResponseDate>2026-12-29</cbc:ResponseDate>'
+            . '<cac:DocumentResponse><cac:Response><cbc:ReferenceID>10999999991-03-B001-784</cbc:ReferenceID>'
+            . '<cbc:ResponseCode>0</cbc:ResponseCode><cbc:Description>La Boleta ha sido aceptada</cbc:Description>'
+            . '</cac:Response></cac:DocumentResponse></ar:ApplicationResponse>';
+
+        $empresa = new Empresa();
+        $empresa->setRuc('10999999991');
+        $empresa->setAmbiente('produccion');
+        $empresa->setSendMode('pse');
+        $empresa->setProvider('validapse');
+        $empresa->setPseBaseUrl('https://pse.invalid');
+        $repo = $this->createMock(EmpresaRepository::class);
+        $repo->method('find')->willReturn($empresa);
+        $auth = $this->createMock(PseAuthBuilder::class);
+        $auth->method('buildHeaders')->willReturn([]);
+        $empresa->setConnectionType('custom');
+        $storage = $this->createMock(FiscalStorageService::class);
+        $storage->expects(self::once())->method('storeCdr')->willReturn('cdr.zip');
+
+        $service = new class(
+            $repo,
+            $storage,
+            $this->createMock(FiscalWebhookService::class),
+            $this->createMock(FiscalQueueService::class),
+            $auth,
+            $this->createMock(EntityManagerInterface::class),
+            $this->createMock(LoggerInterface::class),
+            $this->createMock(SeeApiFactory::class)
+        ) extends FiscalCdrRecoveryService {
+            public string $body = '';
+
+            protected function pseHttpGet(string $endpoint, array $headers): array
+            {
+                return [200, $this->body];
+            }
+        };
+        $service->body = (string) json_encode(['isSuccess' => true, 'cdr' => base64_encode($xml)]);
+
+        $doc = new FiscalDocument();
+        $doc->setDocumentUuid('77777777-7777-7777-7777-777777777777');
+        $doc->setTenantSlug('tenant-demo');
+        $doc->setDocumentType('03')->setSeries('B001')->setNumber('784');
+        $doc->setStatus(FiscalDocument::STATUS_REJECTED);
+        $doc->setSnapshotJson((string) json_encode(['fechaEmision' => '2026-12-29T19:15:10-05:00', 'company' => ['ruc' => '10999999991']]));
+
+        $res = $service->recover($doc);
+
+        self::assertTrue($res['accepted'], $res['message']);
+        self::assertSame(FiscalDocument::STATUS_ACCEPTED, $doc->getStatus());
+        self::assertSame('0', $doc->getSunatCode());
+        self::assertSame('cdr.zip', $doc->getCdrUrl());
+        self::assertSame(FiscalDocument::TENANT_SYNC_PENDING, $doc->getTenantSyncState());
+    }
+
     public function testGuideIsConsultedByTicketThroughGreApiNotTheInvoiceSoapService(): void
     {
         $error = new Error();

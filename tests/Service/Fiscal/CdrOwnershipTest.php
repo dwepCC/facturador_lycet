@@ -67,6 +67,27 @@ class CdrOwnershipTest extends TestCase
         $this->assertNull(CdrOwnership::mismatch($this->doc('b002', '00000001'), $this->cdrZip('B002-1', '2026-12-14')));
     }
 
+    /** Caso real: SUNAT devuelve la referencia como RUC-TIPO-SERIE-NUMERO. */
+    public function testReferenciaConRucYTipoDelMismoComprobanteEsValida(): void
+    {
+        $doc = $this->doc('B001', '784');
+        $doc->setSnapshotJson(json_encode(['fechaEmision' => '2026-12-29T19:15:10-05:00', 'company' => ['ruc' => '10999999991']]));
+
+        $this->assertNull(CdrOwnership::mismatch($doc, $this->cdrZip('10999999991-03-B001-784', '2026-12-29')));
+    }
+
+    public function testReferenciaConRucYTipoSigueRechazandoOtroComprobante(): void
+    {
+        $doc = $this->doc('B001', '784');
+        $doc->setSnapshotJson(json_encode(['fechaEmision' => '2026-12-29T19:15:10-05:00', 'company' => ['ruc' => '10999999991']]));
+
+        foreach (['20000000001-03-B001-784', '10999999991-01-B001-784', '10999999991-03-B002-784', '10999999991-03-B001-785'] as $ref) {
+            $this->assertNotNull(CdrOwnership::mismatch($doc, $this->cdrZip($ref, '2026-12-29')), $ref);
+        }
+        // La protección por fecha sigue valiendo con el formato largo.
+        $this->assertNotNull(CdrOwnership::mismatch($doc, $this->cdrZip('10999999991-03-B001-784', '2024-11-14')));
+    }
+
     public function testSinFechaDeEmisionNoSePuedeValidarYPasa(): void
     {
         $this->assertNull(CdrOwnership::mismatch($this->doc('B001', '5', null), $this->cdrZip('B001-00000005', '2024-11-14')));

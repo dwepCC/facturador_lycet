@@ -52,7 +52,7 @@ final class CdrOwnership
         $issueDate = self::issueDate($doc);
         $out = ['reference' => $reference, 'response_date' => $responseDate, 'issue_date' => $issueDate, 'result' => 'coincide', 'reason' => null];
 
-        if ($reference !== null && !self::sameDocument($reference, $doc->getSeries(), $doc->getNumber())) {
+        if ($reference !== null && !self::sameDocument($reference, $doc)) {
             $out['result'] = 'no_coincide';
             $out['reason'] = sprintf(
                 'El CDR es del comprobante %s, no de %s-%s.',
@@ -84,17 +84,40 @@ final class CdrOwnership
         return $out;
     }
 
-    private static function sameDocument(string $reference, string $series, string $number): bool
+    /**
+     * SUNAT escribe la referencia como «SERIE-NUMERO» o, en algunos CDR, como «RUC-TIPO-SERIE-NUMERO».
+     * En el formato largo se comparan además el RUC emisor y el tipo de comprobante.
+     */
+    private static function sameDocument(string $reference, FiscalDocument $doc): bool
     {
-        $parts = explode('-', trim($reference), 2);
+        $reference = trim($reference);
+        if (preg_match('/^(\d{11})-(\d{2})-([^-]+-[^-]+)$/', $reference, $m) === 1) {
+            $ruc = self::issuerRuc($doc);
+            if ($m[2] !== trim($doc->getDocumentType()) || ($ruc !== '' && $m[1] !== $ruc)) {
+                return false;
+            }
+            $reference = $m[3];
+        }
+        $parts = explode('-', $reference, 2);
         if (count($parts) !== 2) {
             return true; // formato desconocido: no se afirma nada
         }
-        if (strtoupper(trim($parts[0])) !== strtoupper(trim($series))) {
+        if (strtoupper(trim($parts[0])) !== strtoupper(trim($doc->getSeries()))) {
             return false;
         }
 
-        return (int) ltrim(trim($parts[1]), '0') === (int) ltrim(trim($number), '0');
+        return (int) ltrim(trim($parts[1]), '0') === (int) ltrim(trim($doc->getNumber()), '0');
+    }
+
+    private static function issuerRuc(FiscalDocument $doc): string
+    {
+        $snapshot = json_decode($doc->getSnapshotJson(), true);
+        if (!is_array($snapshot)) {
+            return '';
+        }
+        $snapshot = is_array($snapshot['document'] ?? null) ? $snapshot['document'] : $snapshot;
+
+        return trim((string) ($snapshot['company_ruc'] ?? ($snapshot['company']['ruc'] ?? '')));
     }
 
     private static function issueDate(FiscalDocument $doc): ?string
